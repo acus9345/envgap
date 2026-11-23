@@ -79,8 +79,11 @@ export function githubNames(root: string, environment?: string, repo?: string): 
     // ENVGAP_GH may point at a script, which runs with this Node.
     const [file, pre] = /\.[cm]?js$/.test(command) ? [process.execPath, [command]] : [command, []];
     const r = spawnSync(file, [...pre, ...args, ...(repo && withRepo ? ["--repo", repo] : [])], { cwd: root, encoding: "utf8", windowsHide: true });
-    if (r.error && (r.error as NodeJS.ErrnoException).code === "ENOENT") {
-      throw new EnvgapError("The GitHub CLI (gh) isn't installed. Install it from https://cli.github.com and run `gh auth login`, or pass names with --secrets.");
+    if (r.error) {
+      if ((r.error as NodeJS.ErrnoException).code === "ENOENT") {
+        throw new EnvgapError("The GitHub CLI (gh) isn't installed. Install it from https://cli.github.com and run `gh auth login`, or pass names with --secrets.");
+      }
+      throw new EnvgapError(`Couldn't run ${command}: ${r.error.message}`);
     }
     if (r.status !== 0) {
       const why = `${r.stderr ?? ""}`.trim().split(/\r?\n/)[0] ?? "";
@@ -97,7 +100,9 @@ export function githubNames(root: string, environment?: string, repo?: string): 
     }
   };
   const names = (list: unknown): string[] =>
-    Array.isArray(list) ? list.map((x) => String((x as { name?: unknown }).name ?? "")).filter(Boolean) : [];
+    Array.isArray(list)
+      ? list.map((x) => (x !== null && typeof x === "object" ? String((x as { name?: unknown }).name ?? "") : "")).filter(Boolean)
+      : [];
   const env = environment ? ["--env", environment] : [];
   const secrets = names(gh(["secret", "list", "--json", "name"]));
   const variables = names(gh(["variable", "list", "--json", "name"]));

@@ -65,7 +65,8 @@ export function findGaps(input: GapInput): Gaps {
       const seen = new Set<string>();
       for (const ref of input.workflowRefs) {
         const id = `${ref.kind}:${ref.name.toUpperCase()}`;
-        if (ignored(ref.name) || BUILT_IN_SECRETS.has(ref.name.toUpperCase()) || ci.has(ref.name.toUpperCase()) || seen.has(id)) continue;
+        const builtIn = ref.kind === "secret" && BUILT_IN_SECRETS.has(ref.name.toUpperCase());
+        if (ignored(ref.name) || builtIn || ci.has(ref.name.toUpperCase()) || seen.has(id)) continue;
         seen.add(id);
         gaps.workflowUnset.push(ref);
       }
@@ -93,9 +94,10 @@ export function ignoreMatcher(patterns: readonly string[]): (name: string) => bo
 export function workflowRefs(text: string, file: string): WorkflowRef[] {
   const refs: WorkflowRef[] = [];
   const lines = text.split(/\r?\n/);
-  for (const [i, line] of lines.entries()) {
-    if (/^\s*#/.test(line)) continue;
-    for (const m of line.matchAll(/\b(secrets|vars)\s*\.\s*([A-Za-z_][A-Za-z0-9_]*)|\b(secrets|vars)\s*\[\s*['"]([A-Za-z_][A-Za-z0-9_]*)['"]\s*\]/g)) {
+  for (const [i, rawLine] of lines.entries()) {
+    const line = stripYamlComment(rawLine);
+    if (line.trim() === "") continue;
+    for (const m of line.matchAll(/(?<![.\w])(secrets|vars)\s*\.\s*([A-Za-z_][A-Za-z0-9_]*)|(?<![.\w])(secrets|vars)\s*\[\s*['"]([A-Za-z_][A-Za-z0-9_]*)['"]\s*\]/g)) {
       const scope = m[1] ?? m[3];
       const name = m[2] ?? m[4];
       // Only inside expressions: ${{ ... }} or an `if:` condition.
@@ -106,6 +108,22 @@ export function workflowRefs(text: string, file: string): WorkflowRef[] {
     }
   }
   return refs;
+}
+
+function stripYamlComment(line: string): string {
+  let quote: string | undefined;
+  for (let i = 0; i < line.length; i++) {
+    const ch = line[i];
+    if (quote !== undefined) {
+      if (ch === "\\" && quote === '"') i++;
+      else if (ch === quote) quote = undefined;
+    } else if ((ch === "'" || ch === '"') && (i === 0 || !/\w/.test(line[i - 1] ?? ""))) {
+      quote = ch;
+    } else if (ch === "#" && (i === 0 || /\s/.test(line[i - 1] ?? ""))) {
+      return line.slice(0, i);
+    }
+  }
+  return line;
 }
 
 /** Total count of problems. Empty values and undocumented variables count only when `strict`. */

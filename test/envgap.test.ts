@@ -4,7 +4,7 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "nod
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, describe, it } from "node:test";
-import { findGaps, parseNameList, planSync, workflowRefs } from "../dist/index.js";
+import { applySync, findGaps, parseEnvDetailed, parseNameList, planSync, readEnvFile, workflowRefs } from "../dist/index.js";
 
 const CLI = join(import.meta.dirname, "..", "dist", "cli.js");
 const dirs: string[] = [];
@@ -63,11 +63,43 @@ describe("findGaps", () => {
       "# ${{ secrets.COMMENTED }}",
       "  plain: secrets.NOT_AN_EXPRESSION",
       "    if: ${{ secrets.DEPLOY_KEY != '' }}",
+      "  inline: echo ok # ${{ secrets.INLINE_COMMENTED }}",
+      '  quoted: echo "#1" ${{ secrets.AFTER_HASH }}',
+      "  nested: ${{ steps.a.outputs.secrets.NOT_A_SECRET }} ${{ obj.vars.NOT_A_VAR }}",
     ].join("\n");
     assert.deepEqual(
       workflowRefs(yaml, "ci.yml").map((r) => `${r.kind}:${r.name}:${r.line}`),
-      ["secret:NPM_TOKEN:2", "variable:API_URL:3", "secret:STRIPE_KEY:4", "secret:DEPLOY_KEY:7"],
+      ["secret:NPM_TOKEN:2", "variable:API_URL:3", "secret:STRIPE_KEY:4", "secret:DEPLOY_KEY:7", "secret:AFTER_HASH:9"],
     );
+  });
+
+  it("treats GITHUB_TOKEN as built-in only for secrets, not variables", () => {
+    const gaps = findGaps({
+      example: {},
+      ci: [],
+      workflowRefs: [
+        { name: "GITHUB_TOKEN", kind: "secret", file: "ci.yml", line: 1 },
+        { name: "GITHUB_TOKEN", kind: "variable", file: "ci.yml", line: 2 },
+      ],
+    });
+    assert.deepEqual(gaps.workflowUnset.map((r) => `${r.kind}:${r.name}`), ["variable:GITHUB_TOKEN"]);
+  });
+
+  it("parses inline comments on empty values, hashes in values, and multiline trailing spaces", () => {
+    const parsed = parseEnvDetailed([
+      "EMPTY_COMMENT= # fill me in",
+      "HEX=#ff0000",
+      'MULTI="line1   ',
+      'line2"',
+      "ESCAPED=\"a\\rb\\nc\"",
+    ].join("\n"));
+    assert.deepEqual(parsed.issues, []);
+    assert.deepEqual({ ...parsed.values }, {
+      EMPTY_COMMENT: "",
+      HEX: "#ff0000",
+      MULTI: "line1   \nline2",
+      ESCAPED: "a\rb\nc",
+    });
   });
 
   it("parseNameList and planSync", () => {
@@ -120,8 +152,33 @@ describe("cli check", () => {
     const dir = project({ ".env.example": "A=\nB=\n", ".env": "A=1\nB=2\n", "names.txt": "A=xxx\n" });
     const r = cli(["--secrets-file", "names.txt"], dir);
     assert.equal(r.status, 1);
-    assert.match(r.stdout, /CI has no secret or variable for 1 name in \.env\.example:\n {2}B/);
+    assert.match(r.stdout, /CI has no secret or variable for 1 name in \.env\.example:\n {2}B\n/);
     assert.equal(cli(["--secrets", "A,B"], dir).status, 0);
+  });
+
+  it("handles missing .env accurately and lists same-name unset secret and variable", () => {
+    const dir = project({
+      ".env.example": "A=\n",
+      ".github/workflows/ci.yml": "env:\n  X: ${{ secrets.SHARED }}\n  Y: ${{ vars.SHARED }}\n",
+      "fake-gh.mjs": FAKE_GH,
+    });
+    const noEnv = cli([], dir);
+    assert.equal(noEnv.status, 0);
+    assert.match(noEnv.stdout, /\.env doesn't exist yet\./);
+    assert.doesNotMatch(noEnv.stdout, /line up\./);
+
+    const env = { ENVGAP_GH: join(dir, "fake-gh.mjs"), FAKE_GH_SECRETS: "A" };
+    const both = cli(["--github"], dir, env);
+    assert.equal(both.status, 1);
+    assert.match(both.stdout, /Workflows use 2 names that GitHub \(me\/app\) doesn't have:/);
+    assert.match(both.stdout, /secret in \.github\/workflows\/ci\.yml:2/);
+    assert.match(both.stdout, /variable in \.github\/workflows\/ci\.yml:3/);
+    assert.match(both.stdout, /2 problems\./);
+
+    const clean = project({ ".env.example": "A=\n", "fake-gh.mjs": FAKE_GH });
+    const ciOnly = cli(["--github"], clean, { ENVGAP_GH: join(clean, "fake-gh.mjs"), FAKE_GH_SECRETS: "A" });
+    assert.equal(ciOnly.status, 0);
+    assert.match(ciOnly.stdout, /✓ \.env\.example, GitHub \(me\/app\) line up\./);
   });
 
   it("explains a missing example and bad usage with exit code 2", () => {
@@ -130,6 +187,8 @@ describe("cli check", () => {
     assert.equal(r.status, 2);
     assert.match(r.stderr, /can't find an example file .*Create one with "envgap sync"/);
     assert.equal(cli(["frobnicate"], dir).status, 2);
+    assert.equal(cli(["--gh-env", "production"], project({ ".env.example": "A=\n" })).status, 2);
+    assert.equal(cli(["--repo", "me/app"], project({ ".env.example": "A=\n" })).status, 2);
     const gh = cli(["--github"], project({ ".env.example": "A=\n" }), { ENVGAP_GH: join(dir, "no-such-gh") });
     assert.equal(gh.status, 2);
     assert.match(gh.stderr, /GitHub CLI \(gh\) isn't installed/);
@@ -161,5 +220,17 @@ describe("cli sync", () => {
     const r = cli(["sync"], dir);
     assert.match(r.stdout, /Added 2 variables to \.env\.example \(new file\)/);
     assert.match(readFileSync(join(dir, ".env.example"), "utf8"), /A=\nB=\n$/);
+  });
+
+  it("round-trips carriage returns and preserves UTF-16LE targets on sync", () => {
+    const dir = project({});
+    const target = join(dir, ".env");
+    writeFileSync(target, Buffer.concat([Buffer.from([0xff, 0xfe]), Buffer.from("A=1\r\n", "utf16le")]));
+    const plan = planSync({ A: "1", B: "x\ry\nz" }, readEnvFile(target)?.values, target, true);
+    applySync(plan, new Date("2026-10-26T00:00:00Z"));
+    const bytes = readFileSync(target);
+    assert.equal(bytes[0], 0xff);
+    assert.equal(bytes[1], 0xfe);
+    assert.deepEqual({ ...readEnvFile(target)?.values }, { A: "1", B: "x\ry\nz" });
   });
 });

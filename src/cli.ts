@@ -61,9 +61,14 @@ function version(): string {
   return pkg.version;
 }
 
-function list(names: readonly string[], note?: (name: string) => string): string {
+function list(names: readonly string[], note?: (name: string, index: number) => string): string {
   const width = Math.max(...names.map((n) => n.length));
-  return names.map((n) => `  ${n}${note ? `${" ".repeat(width - n.length + 2)}${dim(note(n))}` : ""}`).join("\n");
+  return names
+    .map((n, i) => {
+      const hint = note?.(n, i);
+      return `  ${n}${hint ? `${" ".repeat(width - n.length + 2)}${dim(hint)}` : ""}`;
+    })
+    .join("\n");
 }
 
 const plural = (n: number, word: string) => `${n} ${word}${n === 1 ? "" : "s"}`;
@@ -121,7 +126,7 @@ function run(argv: string[]): number {
   const envFiles = envPaths.map((p) => ({ path: p, read: readEnvFile(p) }));
   for (const f of envFiles) warnings.push(...(f.read?.warnings ?? []));
   const env: EnvMap | undefined = envFiles.some((f) => f.read)
-    ? Object.assign({}, ...envFiles.map((f) => f.read?.values ?? {}))
+    ? Object.assign(Object.create(null) as EnvMap, ...envFiles.map((f) => f.read?.values ?? {}))
     : undefined;
   const example = examplePath === undefined ? undefined : readEnvFile(examplePath);
   warnings.push(...(example?.warnings ?? []));
@@ -152,6 +157,10 @@ function run(argv: string[]): number {
   }
 
   if (example === undefined) throw new UsageError(missingExample(root, values.example));
+
+  if (!values.github && (values["gh-env"] !== undefined || values.repo !== undefined)) {
+    throw new UsageError("--gh-env and --repo require --github.");
+  }
 
   let ci: string[] | undefined;
   let ciLabel = "CI";
@@ -211,18 +220,22 @@ function run(argv: string[]): number {
       ),
     );
     if (gaps.workflowUnset.length > 0) {
-      const byName = new Map(gaps.workflowUnset.map((r) => [r.name, r]));
       out.push(
-        ...section([...byName.keys()], red, `Workflows use ${plural(byName.size, "name")} that ${ciLabel} doesn't have:`, (n) => {
-          const r = byName.get(n)!;
-          return `${r.kind} in ${r.file}:${r.line}`;
-        }),
+        ...section(
+          gaps.workflowUnset.map((r) => r.name),
+          red,
+          `Workflows use ${plural(gaps.workflowUnset.length, "name")} that ${ciLabel} doesn't have:`,
+          (_, i) => {
+            const r = gaps.workflowUnset[i]!;
+            return `${r.kind} in ${r.file}:${r.line}`;
+          },
+        ),
       );
     }
   }
   if (problems === 0) {
-    const scope = [envName, exName, ...(ci === undefined ? [] : [ciLabel])].join(", ");
-    out.push(`${green("✓")} ${scope} line up.`);
+    const scope = [...(env === undefined ? [] : [envName]), exName, ...(ci === undefined ? [] : [ciLabel])];
+    if (scope.length >= 2) out.push(`${green("✓")} ${scope.join(", ")} line up.`);
   } else {
     out.push(red(`${plural(problems, "problem")}.`) + (gaps.undocumented.length > 0 ? ` Run ${dim("envgap sync")} to document new variables.` : ""));
   }
@@ -230,7 +243,7 @@ function run(argv: string[]): number {
   return problems === 0 ? 0 : 1;
 }
 
-function section(names: readonly string[], color: (s: string) => string, title: string, note?: (n: string) => string): string[] {
+function section(names: readonly string[], color: (s: string) => string, title: string, note?: (n: string, index: number) => string): string[] {
   if (names.length === 0) return [];
   return [color(title), list(names, note), ""];
 }

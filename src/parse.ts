@@ -17,7 +17,7 @@ export interface ParseResult {
   issues: ParseIssue[];
 }
 
-const LINE = /^(?:export\s+)?([A-Za-z_][A-Za-z0-9_.-]*)\s*=[ \t]*(.*)$/;
+const LINE = /^(?:export\s+)?([A-Za-z_][A-Za-z0-9_.-]*)\s*=(.*)$/;
 const QUOTES = new Set(["'", '"', "`"]);
 const ESCAPES: Record<string, string> = { n: "\n", r: "\r", t: "\t" };
 
@@ -53,22 +53,23 @@ export function parseEnvDetailed(text: string): ParseResult {
 
   for (let i = 0; i < lines.length; i++) {
     const lineNo = i + 1;
-    const line = (lines[i] ?? "").trim();
+    const line = (lines[i] ?? "").trimStart();
     if (line === "" || line.startsWith("#")) continue;
 
     const match = LINE.exec(line);
     if (!match) {
-      issues.push({ line: lineNo, message: explainBadLine(line) });
+      issues.push({ line: lineNo, message: explainBadLine(line.trim()) });
       continue;
     }
 
     const key = match[1] as string;
     const rest = match[2] ?? "";
-    const quote = rest[0];
+    const trimmedRest = rest.trimStart();
+    const quote = trimmedRest[0];
 
     if (quote !== undefined && QUOTES.has(quote)) {
       // Search for the closing quote, possibly on a later line.
-      let body = rest.slice(1);
+      let body = trimmedRest.slice(1);
       let end = findClosingQuote(body, quote);
       let j = i;
       while (end === -1 && j + 1 < lines.length) {
@@ -81,7 +82,7 @@ export function parseEnvDetailed(text: string): ParseResult {
           line: lineNo,
           message: `${key} starts with ${quote} but the closing ${quote} is missing. Add the closing quote or remove the opening one.`,
         });
-        values[key] = rest.slice(1).trim();
+        values[key] = trimmedRest.slice(1).trim();
         continue;
       }
       i = j;
