@@ -1,6 +1,6 @@
 {
   "name": "envgap",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "See what's missing between .env, .env.example and your GitHub Actions secrets, and sync them. CLI and library, zero dependencies.",
   "keywords": [
     "env",
