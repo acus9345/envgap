@@ -1,7 +1,9 @@
-/** A scalar value in a YAML document, with where each character came from. */
+/** A scalar in a YAML document, with where each character came from. */
 export interface YamlScalar {
-  /** The mapping key this is the value of, unquoted. Undefined for list items and keys themselves. */
+  /** The mapping key this is the value of, unquoted. Undefined for list items and for keys. */
   key: string | undefined;
+  /** Is this itself a key? */
+  isKey: boolean;
   /** Keys of the mappings around it, outermost first, with undefined for each list. */
   path: readonly (string | undefined)[];
   /** The value with quotes, escapes and block indentation resolved. Line breaks stay `\n`. */
@@ -19,7 +21,7 @@ const MAX_DEPTH = 100;
 const HEX_ESCAPES: Record<string, number> = { x: 2, u: 4, U: 8 };
 
 /**
- * List the scalar values of a YAML document. This covers the YAML that workflow files use (block and
+ * List the scalars of a YAML document, keys included, in source order. This covers the YAML that workflow files use (block and
  * flow collections, quoted, plain and block scalars, comments), not the whole spec. It never throws:
  * text it can't make sense of is returned as a plain scalar. Expects `\n` line breaks.
  */
@@ -37,8 +39,8 @@ export function yamlScalars(src: string): YamlScalar[] {
     while (isSpace(i)) i++;
     return i;
   };
-  const emit = (key: string | undefined, path: Path, value: Decoded): void => {
-    if (value.text !== "") out.push({ key, path, text: value.text, offsets: value.offsets });
+  const emit = (key: string | undefined, path: Path, value: Decoded, isKey = false, to = out): void => {
+    if (value.text !== "") to.push({ key, isKey, path, text: value.text, offsets: value.offsets });
   };
 
   /** Skip anchors (`&name`) and tags (`!tag`) in front of a value. */
@@ -165,9 +167,10 @@ export function yamlScalars(src: string): YamlScalar[] {
         while (after < src.length && (isBlank(after) || isComment(after))) after = isComment(after) ? lineEnd(after) : after + 1;
         if (key === undefined && src[after] === ":") {
           key = value.text;
+          emit(undefined, path, value, true, found);
           p = after + 1;
         } else {
-          if (value.text !== "") found.push({ key, path, text: value.text, offsets: value.offsets });
+          emit(key, path, value, false, found);
           p = Math.max(value.end, p + 1);
         }
       }
@@ -212,7 +215,7 @@ export function yamlScalars(src: string): YamlScalar[] {
       const found: YamlScalar[] = [];
       const end = flow(i, key === undefined ? path : [...path, key], found);
       if (end !== undefined) {
-        out.push(...found);
+        for (const scalar of found) out.push(scalar);
         rest = end;
       }
     } else if (src[i] === '"' || src[i] === "'") {
@@ -269,8 +272,10 @@ export function yamlScalars(src: string): YamlScalar[] {
     const colon = isQuoted ? (quotedKey ? skipSpaces(quotedKey.end) : -1) : /[{[|>]/.test(src[p]!) ? -1 : plainKeyEnd(p);
     if (colon !== -1 && src[colon] === ":" && isBlank(colon + 1)) {
       const indent = p - lineStart;
-      const name = quotedKey ? quotedKey.text : src.slice(p, colon).trimEnd();
+      const scalar = quotedKey ?? slice(p, colon);
+      const name = scalar.text;
       const path = enclosing(indent);
+      emit(undefined, path, scalar, true);
       open.push({ key: name, indent });
       const start = skipProperties(skipSpaces(colon + 1));
       if (isBreak(start) || isComment(start)) {

@@ -83,6 +83,13 @@ describe("findGaps", () => {
     assert.deepEqual(refs("job:\r", "  if:\r", "    vars.RUN\r"), ["variable:RUN:3"]);
   });
 
+  it("finds expressions in quotes inside a condition, and in keys", () => {
+    assert.deepEqual(refs("- if: github.ref == '${{ vars.BRANCH }}'"), ["variable:BRANCH:1"]);
+    assert.deepEqual(refs("- if: >-", "    github.ref == 'refs/heads/${{ vars.B }}' &&", "    contains('${{ vars.C }}', 'vars.NOT_USED')"), ["variable:B:2", "variable:C:3"]);
+    assert.deepEqual(refs("env:", "  ${{ vars.NAME }}: ${{ secrets.V }}", '  "${{ vars.Q }}": 1', "with: { '${{ vars.F }}': 1 }"), ["variable:NAME:2", "secret:V:2", "variable:Q:3", "variable:F:4"]);
+    assert.deepEqual(refs("a: [" + "1,".repeat(200_000) + "'${{ vars.LAST }}']"), ["variable:LAST:1"]);
+  });
+
   it("doesn't treat other text as a condition", () => {
     assert.deepEqual(refs("job:", "  if:", "  name: vars.A"), []);
     assert.deepEqual(refs("run: |", "  if: vars.A", "other: vars.B"), []);

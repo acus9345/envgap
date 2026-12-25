@@ -119,15 +119,19 @@ function isCondition({ key, path }: YamlScalar): boolean {
 
 type ExpressionRef = Pick<WorkflowRef, "name" | "kind"> & { index: number };
 
-/** The `secrets` and `vars` a value reads. Only looks inside `${{ }}`, unless the whole value is a condition. */
+/**
+ * The `secrets` and `vars` a value reads. Only looks inside `${{ }}`, unless the value is a condition without
+ * any: like GitHub, one that has `${{ }}` counts as text around expressions, even when they're in quotes.
+ */
 function expressionRefs(value: string, isCondition: boolean): ExpressionRef[] {
   const refs: ExpressionRef[] = [];
   // The last alternative skips string literals. `secrets['NAME']` is matched before its quotes are reached.
   const token = /\$\{\{|\}\}|\b(secrets|vars)\s*(?:\.\s*([A-Za-z_][A-Za-z0-9_]*)|\[\s*['"]([A-Za-z_][A-Za-z0-9_]*)['"]\s*\])|'(?:[^']|'')*'/g;
-  let inside = isCondition;
+  const bare = isCondition && !value.includes("${{");
+  let inside = bare;
   for (let m = token.exec(value); m; m = token.exec(value)) {
     if (m[0] === "${{") inside = true;
-    else if (m[0] === "}}") inside = isCondition;
+    else if (m[0] === "}}") inside = bare;
     else if (!inside) token.lastIndex = m.index + 1; // an apostrophe in ordinary text opens nothing
     else if (m[1] !== undefined) refs.push({ name: (m[2] ?? m[3])!, kind: m[1] === "secrets" ? "secret" : "variable", index: m.index });
   }
