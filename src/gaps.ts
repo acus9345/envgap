@@ -1,4 +1,5 @@
 import type { EnvMap } from "./parse.js";
+import { yamlScalars, type YamlScalar } from "./yaml.js";
 
 /** A secret or variable referenced in a GitHub Actions workflow. */
 export interface WorkflowRef {
@@ -89,21 +90,46 @@ export function ignoreMatcher(patterns: readonly string[]): (name: string) => bo
   return (name) => exact.has(name) || regexes.some((r) => r.test(name));
 }
 
-/** Find `${{ secrets.NAME }}` and `${{ vars.NAME }}` in workflow text. */
+/** Find `${{ secrets.NAME }}` and `${{ vars.NAME }}` in workflow text, and the same names in `if:` conditions. */
 export function workflowRefs(text: string, file: string): WorkflowRef[] {
+  const src = text.replace(/^\uFEFF/, "").replace(/\r\n/g, "\n");
+  const lines = src.split("\n");
   const refs: WorkflowRef[] = [];
-  const lines = text.split(/\r?\n/);
-  for (const [i, line] of lines.entries()) {
-    if (/^\s*#/.test(line)) continue;
-    for (const m of line.matchAll(/\b(secrets|vars)\s*\.\s*([A-Za-z_][A-Za-z0-9_]*)|\b(secrets|vars)\s*\[\s*['"]([A-Za-z_][A-Za-z0-9_]*)['"]\s*\]/g)) {
-      const scope = m[1] ?? m[3];
-      const name = m[2] ?? m[4];
-      // Only inside expressions: ${{ ... }} or an `if:` condition.
-      const before = line.slice(0, m.index);
-      const inExpression = before.lastIndexOf("${{") > before.lastIndexOf("}}") || /^\s*-?\s*if\s*:/.test(line);
-      if (!inExpression || name === undefined) continue;
-      refs.push({ name, kind: scope === "secrets" ? "secret" : "variable", file, line: i + 1 });
+  let line = 0;
+  let lineEnd = lines[0]!.length;
+  for (const scalar of yamlScalars(src)) {
+    for (const ref of expressionRefs(scalar.text, isCondition(scalar))) {
+      // Scalars and their references come in source order, so the line only moves forward.
+      while (scalar.offsets[ref.index]! > lineEnd) lineEnd += lines[++line]!.length + 1;
+      if (/^\s*#/.test(lines[line]!)) continue;
+      refs.push({ name: ref.name, kind: ref.kind, file, line: line + 1 });
     }
+  }
+  return refs;
+}
+
+/** Keys whose mappings hold names people choose, so an `if` in one is just a name. */
+const NAME_MAPS = new Set(["env", "with", "inputs", "outputs", "secrets", "matrix"]);
+
+/** Is this the `if:` of a job or step? Its value is an expression even without `${{ }}`. */
+function isCondition({ key, path }: YamlScalar): boolean {
+  // The second level under `jobs` is a job's own name, which may be "env" too.
+  return key === "if" && !path.some((k, i) => k !== undefined && NAME_MAPS.has(k) && !(i === 1 && path[0] === "jobs"));
+}
+
+type ExpressionRef = Pick<WorkflowRef, "name" | "kind"> & { index: number };
+
+/** The `secrets` and `vars` a value reads. Only looks inside `${{ }}`, unless the whole value is a condition. */
+function expressionRefs(value: string, isCondition: boolean): ExpressionRef[] {
+  const refs: ExpressionRef[] = [];
+  // The last alternative skips string literals. `secrets['NAME']` is matched before its quotes are reached.
+  const token = /\$\{\{|\}\}|\b(secrets|vars)\s*(?:\.\s*([A-Za-z_][A-Za-z0-9_]*)|\[\s*['"]([A-Za-z_][A-Za-z0-9_]*)['"]\s*\])|'(?:[^']|'')*'/g;
+  let inside = isCondition;
+  for (let m = token.exec(value); m; m = token.exec(value)) {
+    if (m[0] === "${{") inside = true;
+    else if (m[0] === "}}") inside = isCondition;
+    else if (!inside) token.lastIndex = m.index + 1; // an apostrophe in ordinary text opens nothing
+    else if (m[1] !== undefined) refs.push({ name: (m[2] ?? m[3])!, kind: m[1] === "secrets" ? "secret" : "variable", index: m.index });
   }
   return refs;
 }

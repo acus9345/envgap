@@ -2,6 +2,13 @@
 
 All notable changes to this project are documented here. This project follows [Semantic Versioning](https://semver.org/).
 
+## [Unreleased]
+
+### Fixed
+
+- The workflow scan reads the YAML instead of matching line by line. It now finds `if:` conditions in `{ ... }` steps, with a quoted key, in a `>` or `|` block, and on the line after `if:`, and `${{ }}` expressions that span lines.
+- Names inside a string literal, such as `${{ 'secrets.NOT_USED' }}`, are no longer reported, whatever YAML quoting is around them. Neither is an environment variable or input that happens to be called `if`.
+
 ## [0.1.0] - 2026-10-18
 
 ### Added

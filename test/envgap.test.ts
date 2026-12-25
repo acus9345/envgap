@@ -70,6 +70,50 @@ describe("findGaps", () => {
     );
   });
 
+  const refs = (...lines: string[]) => workflowRefs(lines.join("\n"), "ci.yml").map((r) => `${r.kind}:${r.name}:${r.line}`);
+
+  it("finds conditions however the YAML is written", () => {
+    assert.deepEqual(refs("steps:", "  - { if: 'vars.RUN', run: echo synthetic }"), ["variable:RUN:2"]);
+    assert.deepEqual(refs("steps:", '  - { run: echo hi, "if": vars.RUN }'), ["variable:RUN:2"]);
+    assert.deepEqual(refs("job:", "  'if': >-", "    vars.RUN &&", "    secrets.KEY != ''", "  name: x"), ["variable:RUN:3", "secret:KEY:4"]);
+    assert.deepEqual(refs("- if: |", "    vars.RUN", "  run: echo vars.NOT_A_CONDITION"), ["variable:RUN:2"]);
+    assert.deepEqual(refs("job:", "  if:", "    vars.RUN", "  name: vars.NOT_A_CONDITION"), ["variable:RUN:3"]);
+    assert.deepEqual(refs("job:", "  if: # why", "", "    github.ref == 'x' &&", "    vars.RUN"), ["variable:RUN:5"]);
+    assert.deepEqual(refs("job:", '  "if" : "vars.RUN"'), ["variable:RUN:2"]);
+    assert.deepEqual(refs("job:\r", "  if:\r", "    vars.RUN\r"), ["variable:RUN:3"]);
+  });
+
+  it("doesn't treat other text as a condition", () => {
+    assert.deepEqual(refs("job:", "  if:", "  name: vars.A"), []);
+    assert.deepEqual(refs("run: |", "  if: vars.A", "other: vars.B"), []);
+    assert.deepEqual(refs("on: { push: { if-no-files: vars.A } }"), []);
+    // An environment variable or input that happens to be called "if".
+    assert.deepEqual(refs("env:", "  if: vars.A", "  'if': >-", "    vars.B"), []);
+    assert.deepEqual(refs("jobs:", "  a:", "    steps:", "    - uses: x@v1", "      with: { if: vars.A }", "      env:", "        if:", "          vars.B", "      if: vars.C"), ["variable:C:9"]);
+    assert.deepEqual(refs("jobs:", "  env:", "    if: vars.A", "  with: { if: vars.B, steps: [{ if: vars.C, env: { if: vars.D } }] }"), ["variable:A:3", "variable:B:4", "variable:C:4"]);
+  });
+
+  it("ignores string literals inside expressions", () => {
+    assert.deepEqual(refs("env: { MESSAGE: '${{ ''secrets.NOT_USED'' }}' }"), []);
+    assert.deepEqual(refs("env:", "  MESSAGE: >-", "    ${{ 'secrets.NOT_USED' }}"), []);
+    assert.deepEqual(refs("env:", "  MESSAGE: '${{ ''secrets.NOT_USED'' }}'"), []);
+    assert.deepEqual(refs("if: contains('it''s vars.NOT_USED', vars.USED)"), ["variable:USED:1"]);
+    // An index is a name, not a literal, and `}}` in a literal doesn't end the expression.
+    assert.deepEqual(refs("a: '${{ secrets[''KEY''] }}'", "b: ${{ format('}}', secrets.B) }}"), ["secret:KEY:1", "secret:B:2"]);
+  });
+
+  it("still finds secrets next to apostrophes, in blocks and in several expressions", () => {
+    assert.deepEqual(
+      refs("steps:", "  - run: |", "      echo 'it' don't ${{ secrets.A }} isn't", "", "      curl ${{ vars.B }}/${{ secrets.C }}", '    env: { D: "${{ secrets.D }}", E: ${{ secrets.E }} }'),
+      ["secret:A:3", "variable:B:5", "secret:C:5", "secret:D:6", "secret:E:6"],
+    );
+  });
+
+  it("copes with broken YAML", () => {
+    assert.deepEqual(refs("a: 'never closed ${{ secrets.A }}", "b: [1, { ${{ secrets.B }}", "c: ${{ secrets.C }}"), ["secret:A:1", "secret:B:2", "secret:C:3"]);
+    for (const text of ["", "\n", "-", "- -", "{", "[", "'", '"\\', "|", "a: |", "a: >9", "? ", ": ", "--- ", "&a", "!", "${{", "if: ${{ secrets.", "[".repeat(50_000), "{a: ".repeat(50_000)]) assert.deepEqual(refs(text), []);
+  });
+
   it("parseNameList and planSync", () => {
     assert.deepEqual(parseNameList("A\nB=1, C # note\n# D\nexport E=2"), ["A", "B", "C", "E"]);
     const plan = planSync({ A: "1", B: "two words" }, { A: "" }, ".env", true);
