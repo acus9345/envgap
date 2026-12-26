@@ -126,7 +126,8 @@ type ExpressionRef = Pick<WorkflowRef, "name" | "kind"> & { index: number };
 function expressionRefs(value: string, isCondition: boolean): ExpressionRef[] {
   const refs: ExpressionRef[] = [];
   // The last alternative skips string literals. `secrets['NAME']` is matched before its quotes are reached.
-  const token = /\$\{\{|\}\}|\b(secrets|vars)\s*(?:\.\s*([A-Za-z_][A-Za-z0-9_]*)|\[\s*['"]([A-Za-z_][A-Za-z0-9_]*)['"]\s*\])|'(?:[^']|'')*'/g;
+  // `matrix.vars.NAME` is a property of another context.
+  const token = /\$\{\{|\}\}|(?<![\w-]|\.\s*)(secrets|vars)\s*(?:\.\s*([A-Za-z_][A-Za-z0-9_]*)|\[\s*['"]([A-Za-z_][A-Za-z0-9_]*)['"]\s*\])|'(?:[^']|'')*'/g;
   const bare = isCondition && !value.includes("${{");
   let inside = bare;
   for (let m = token.exec(value); m; m = token.exec(value)) {

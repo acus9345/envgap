@@ -113,6 +113,11 @@ describe("findGaps", () => {
     assert.deepEqual(refs("a: '${{ secrets[''KEY''] }}'", "b: ${{ format('}}', secrets.B) }}"), ["secret:KEY:1", "secret:B:2"]);
   });
 
+  it("ignores properties of other contexts that are called secrets or vars", () => {
+    assert.deepEqual(refs("a: ${{ steps.s.outputs.secrets.NO }}", "b: ${{ inputs.my-secrets.NO }}", "- if: matrix.vars.NO || needs.a['x'] .vars['NO']"), []);
+    assert.deepEqual(refs("a: ${{ toJSON(secrets.A) }}${{!vars.B}}", "- if: matrix.x&&secrets.C"), ["secret:A:1", "variable:B:1", "secret:C:2"]);
+  });
+
   it("still finds secrets next to apostrophes, in blocks and in several expressions", () => {
     assert.deepEqual(
       refs("steps:", "  - run: |", "      echo 'it' don't ${{ secrets.A }} isn't", "", "      curl ${{ vars.B }}/${{ secrets.C }}", '    env: { D: "${{ secrets.D }}", E: ${{ secrets.E }} }'),
