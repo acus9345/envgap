@@ -15,18 +15,24 @@ export class EnvgapError extends Error {
 /** Example file names tried in order when none is given. */
 export const EXAMPLE_NAMES = [".env.example", ".env.sample", ".env.template", ".env.dist", "example.env"];
 
+/** How a text file is saved. */
+export type Encoding = "utf8" | "utf16le" | "utf16be";
+
+/** Decode a text file, dropping its byte-order mark. UTF-16 (PowerShell's `>`) and BOMs are common on Windows. */
+export function decodeText(bytes: Buffer): { text: string; encoding: Encoding } {
+  if (bytes[0] === 0xff && bytes[1] === 0xfe) return { text: bytes.subarray(2).toString("utf16le"), encoding: "utf16le" };
+  if (bytes[0] === 0xfe && bytes[1] === 0xff) {
+    const swapped = Buffer.from(bytes.subarray(2, bytes.length - (bytes.length % 2))).swap16();
+    return { text: swapped.toString("utf16le"), encoding: "utf16be" };
+  }
+  return { text: bytes.toString("utf8").replace(/^\uFEFF/, ""), encoding: "utf8" };
+}
+
 /** Read and parse an env file. Returns `undefined` when it doesn't exist. */
 export function readEnvFile(path: string): { values: EnvMap; warnings: string[] } | undefined {
   let text: string;
   try {
-    const bytes = readFileSync(path);
-    // UTF-16 (PowerShell's `>`) and BOMs are common on Windows.
-    text =
-      bytes[0] === 0xff && bytes[1] === 0xfe
-        ? bytes.subarray(2).toString("utf16le")
-        : bytes[0] === 0xef && bytes[1] === 0xbb && bytes[2] === 0xbf
-          ? bytes.subarray(3).toString("utf8")
-          : bytes.toString("utf8");
+    text = decodeText(readFileSync(path)).text;
   } catch (error) {
     const code = (error as NodeJS.ErrnoException).code;
     if (code === "ENOENT") return undefined;

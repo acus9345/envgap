@@ -2,6 +2,17 @@
 
 All notable changes to this project are documented here. This project follows [Semantic Versioning](https://semver.org/).
 
+## [Unreleased]
+
+### Fixed
+
+- `envgap sync` keeps a UTF-16 file in UTF-16. It used to rewrite the file as garbled UTF-8, losing what was in it.
+- `envgap sync --to env` copies values with quotes or backslashes, such as `'{"a":1}'` and `'C:\dir'`, so that other `.env` loaders read them back unchanged. It also escapes carriage returns.
+- `KEY= # comment` is an empty value, not the comment.
+- A quoted value that ends in a backslash, such as `DIR="C:\dir\"`, and a quote that is never closed no longer hide the variables on the lines after them. Unknown escapes such as `\U` in `"C:\Users"` keep their backslash, like in dotenv.
+- `--secrets-file` reads UTF-16 files, which PowerShell's `>` creates.
+- The report no longer says that a `.env` file that doesn't exist lines up, and lists a secret and a variable with the same name separately.
+
 ## [0.1.1] - 2026-12-25
 
 ### Fixed

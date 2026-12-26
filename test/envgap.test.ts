@@ -4,7 +4,8 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "nod
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, describe, it } from "node:test";
-import { findGaps, parseNameList, planSync, workflowRefs } from "../dist/index.js";
+import { parseEnv as parseDotenv } from "node:util";
+import { applySync, findGaps, parseEnvDetailed, parseNameList, planSync, readEnvFile, workflowRefs } from "../dist/index.js";
 
 const CLI = join(import.meta.dirname, "..", "dist", "cli.js");
 const dirs: string[] = [];
@@ -12,7 +13,10 @@ after(() => {
   for (const d of dirs) rmSync(d, { recursive: true, force: true });
 });
 
-function project(files: Record<string, string>): string {
+const utf16le = (text: string) => Buffer.concat([Buffer.from([0xff, 0xfe]), Buffer.from(text, "utf16le")]);
+const utf16be = (text: string) => utf16le(text).swap16();
+
+function project(files: Record<string, string | Buffer>): string {
   const dir = mkdtempSync(join(tmpdir(), "envgap-"));
   dirs.push(dir);
   for (const [name, content] of Object.entries(files)) {
@@ -129,6 +133,31 @@ describe("findGaps", () => {
   });
 });
 
+describe("parseEnvDetailed", () => {
+  const parse = (text: string) => {
+    const { values, issues } = parseEnvDetailed(text);
+    return [{ ...values }, issues.map((i) => i.line)];
+  };
+
+  it("reads a comment after an empty value as a comment", () => {
+    assert.deepEqual(parse("A= # fill me in\nB=1 # note\nC=a#b"), [{ A: "", B: "1", C: "a#b" }, []]);
+  });
+
+  it("doesn't take a trailing backslash for an escaped quote", () => {
+    assert.deepEqual(parse('DIR="C:\\dir\\"\nB="x"'), [{ DIR: "C:\\dir\\", B: "x" }, []]);
+    assert.deepEqual(parse('DIR="C:\\dir\\" # note\nB=1'), [{ DIR: "C:\\dir\\", B: "1" }, []]);
+    assert.deepEqual(parse('A="say \\"hi\\"\nbye"\nB=1'), [{ A: 'say "hi"\nbye', B: "1" }, []]);
+  });
+
+  it("keeps the lines after an unclosed quote", () => {
+    assert.deepEqual(parse('A="oops\nB="x"\nC=3'), [{ A: "oops", B: "x", C: "3" }, [1]]);
+  });
+
+  it("keeps unknown escapes and spaces at the end of a line in a multi-line value", () => {
+    assert.deepEqual(parse('A="C:\\Users"\nB="one  \ntwo"'), [{ A: "C:\\Users", B: "one  \ntwo" }, []]);
+  });
+});
+
 describe("cli check", () => {
   it("reports gaps and exits 1", () => {
     const dir = project({ ".env.example": "API_URL=\nSTRIPE_KEY=\nDEBUG=\n", ".env": "API_URL=https://x\nDEBUG=\nLOCAL_ONLY=1\n" });
@@ -173,6 +202,28 @@ describe("cli check", () => {
     assert.equal(r.status, 1);
     assert.match(r.stdout, /CI has no secret or variable for 1 name in \.env\.example:\n {2}B/);
     assert.equal(cli(["--secrets", "A,B"], dir).status, 0);
+    const utf16 = project({ ".env.example": "A=\n", ".env": "A=1\n", "names.txt": utf16le("A\r\n") });
+    assert.equal(cli(["--secrets-file", "names.txt"], utf16).status, 0, "PowerShell's > writes UTF-16");
+  });
+
+  it("doesn't say a missing .env lines up", () => {
+    const dir = project({ ".env.example": "A=\n" });
+    const alone = cli([], dir);
+    assert.equal(alone.status, 0);
+    assert.match(alone.stdout, /\.env doesn't exist yet\./);
+    assert.doesNotMatch(alone.stdout, /line up/);
+    assert.match(cli(["--secrets", "A"], dir).stdout, /✓ \.env\.example, CI line up\./);
+  });
+
+  it("lists a secret and a variable with the same name", () => {
+    const dir = project({
+      ".env.example": "A=\n",
+      ".github/workflows/ci.yml": "env:\n  X: ${{ secrets.SHARED }}\n  Y: ${{ vars.SHARED }}\n",
+      "fake-gh.mjs": FAKE_GH,
+    });
+    const r = cli(["--github"], dir, { ENVGAP_GH: join(dir, "fake-gh.mjs"), FAKE_GH_SECRETS: "A" });
+    assert.match(r.stdout, /Workflows use 2 names .*:\n {2}SHARED {2}secret in \S+:2\n {2}SHARED {2}variable in \S+:3\n/);
+    assert.match(r.stdout, /2 problems\./);
   });
 
   it("explains a missing example and bad usage with exit code 2", () => {
@@ -205,6 +256,27 @@ describe("cli sync", () => {
     assert.equal(cli(["sync", "--to", "env"], dir).status, 0);
     assert.match(readFileSync(join(dir, ".env"), "utf8"), /^# Added by envgap on .*\nPORT=3000\nAPI_URL=\n$/);
     assert.equal(cli([], dir).status, 0);
+  });
+
+  it("keeps the encoding and the content of the file it adds to", () => {
+    for (const encode of [utf16le, utf16be, (text: string) => Buffer.from(`\uFEFF${text}`)]) {
+      const dir = project({ ".env.example": encode("# Größe\r\nA=\r\n"), ".env": "A=1\nB=2\n" });
+      assert.equal(cli(["sync"], dir).status, 0);
+      const added = `# Added by envgap on ${new Date().toISOString().slice(0, 10)}`;
+      assert.deepEqual(readFileSync(join(dir, ".env.example")), encode(`# Größe\r\nA=\r\n\r\n${added}\r\nB=\r\n`));
+      assert.equal(cli([], dir).status, 0);
+    }
+  });
+
+  it("copies values so that every loader reads them back", () => {
+    const dir = project({});
+    const target = join(dir, ".env");
+    const source = { JSON: '{"a":1}', DIR: "C:\\new\\dir\\", MIX: `it's "x"`, LINES: "a b\nc", CR: "a\r\nb", HASH: "a #b", ALL: "'\"`" };
+    applySync(planSync(source, undefined, target, true));
+    assert.deepEqual({ ...readEnvFile(target)?.values }, source);
+    const { ALL: _, ...common } = source;
+    const { ALL: __, ...node } = parseDotenv(readFileSync(target, "utf8"));
+    assert.deepEqual({ ...node, CR: "a\r\nb" }, common); // Node's parser leaves \r in quotes alone
   });
 
   it("creates the example from .env", () => {

@@ -17,9 +17,13 @@ export interface ParseResult {
   issues: ParseIssue[];
 }
 
-const LINE = /^(?:export\s+)?([A-Za-z_][A-Za-z0-9_.-]*)\s*=[ \t]*(.*)$/;
+const LINE = /^(?:export\s+)?([A-Za-z_][A-Za-z0-9_.-]*)\s*=(.*)$/;
 const QUOTES = new Set(["'", '"', "`"]);
-const ESCAPES: Record<string, string> = { n: "\n", r: "\r", t: "\t" };
+const ESCAPES: Record<string, string> = { n: "\n", r: "\r", t: "\t", '"': '"', "\\": "\\" };
+/** What may follow a closing quote. */
+const AFTER_QUOTE = /^\s*(?:#.*)?$/;
+/** `C:\dir\"`: a value that ends in a backslash, up to the quote that closes it. */
+const TRAILING_BACKSLASH = /^([^"]*\\)"\s*(?:#.*)?$/;
 
 /**
  * Parse the text of a `.env` file into a plain object.
@@ -53,17 +57,18 @@ export function parseEnvDetailed(text: string): ParseResult {
 
   for (let i = 0; i < lines.length; i++) {
     const lineNo = i + 1;
-    const line = (lines[i] ?? "").trim();
+    const line = (lines[i] ?? "").trimStart();
     if (line === "" || line.startsWith("#")) continue;
 
     const match = LINE.exec(line);
     if (!match) {
-      issues.push({ line: lineNo, message: explainBadLine(line) });
+      issues.push({ line: lineNo, message: explainBadLine(line.trimEnd()) });
       continue;
     }
 
     const key = match[1] as string;
-    const rest = match[2] ?? "";
+    const raw = match[2] ?? "";
+    const rest = raw.trimStart();
     const quote = rest[0];
 
     if (quote !== undefined && QUOTES.has(quote)) {
@@ -76,7 +81,13 @@ export function parseEnvDetailed(text: string): ParseResult {
         body += "\n" + (lines[j] ?? "");
         end = findClosingQuote(body, quote);
       }
-      if (end === -1) {
+      // A quote on a later line with more text after it opens another value, it doesn't close this one.
+      if (end === -1 || (j > i && !AFTER_QUOTE.test(body.slice(end + 1)))) {
+        const path = quote === '"' ? TRAILING_BACKSLASH.exec(rest.slice(1)) : null;
+        if (path) {
+          values[key] = unescapeDouble(path[1] as string);
+          continue;
+        }
         issues.push({
           line: lineNo,
           message: `${key} starts with ${quote} but the closing ${quote} is missing. Add the closing quote or remove the opening one.`,
@@ -85,10 +96,10 @@ export function parseEnvDetailed(text: string): ParseResult {
         continue;
       }
       i = j;
-      const raw = body.slice(0, end);
-      values[key] = quote === '"' ? unescapeDouble(raw) : raw;
+      const value = body.slice(0, end);
+      values[key] = quote === '"' ? unescapeDouble(value) : value;
     } else {
-      values[key] = rest.replace(/\s+#.*$/, "").trim();
+      values[key] = raw.replace(/\s+#.*$/, "").trim();
     }
   }
 
@@ -108,7 +119,7 @@ function findClosingQuote(body: string, quote: string): number {
 }
 
 function unescapeDouble(raw: string): string {
-  return raw.replace(/\\(.)/g, (_, ch: string) => ESCAPES[ch] ?? ch);
+  return raw.replace(/\\(.)/g, (whole, ch: string) => ESCAPES[ch] ?? whole);
 }
 
 function explainBadLine(line: string): string {
